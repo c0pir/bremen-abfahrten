@@ -1,0 +1,4 @@
+# Cloudflare Worker "bsag-rt": deployed automatically by Cloudflare Workers Builds on each push of worker.js
+name = "bsag-rt"
+main = "worker.js"
+compatibility_date = "2026-12-01"
