@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 ZIP_URL = "https://download.gtfs.de/germany/nv_free/latest.zip"
 STOPS = [  # parent station name in stops.txt, lines to keep
     {"name": "Dobbenweg", "station": "Bremen Dobbenweg", "lines": ["25", "25X"]},
-    {"name": "Parkstraße", "station": "Bremen Parkstraße", "lines": ["1", "4"]},
+    {"name": "Parkstraße", "station": "Bremen Parkstraße", "lines": ["1", "4", "6E", "N1", "N4"]},
 ]
 VIA = "Bremen Hauptbahnhof"  # a stop name; trips that pass it after our stop get via=1
 DAYS = 3
