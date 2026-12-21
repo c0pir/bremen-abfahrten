@@ -14,7 +14,7 @@ const STOPS = ["000000694159", "000000684460"]; // Dobbenweg -> Hbf, Parkstraße
 const TTL = 60;
 
 // The departures of your stops, made each night by the GitHub Action (extract.py). Put in your own address:
-const BOARD_URL = "https://raw.githubusercontent.com/c0pir/bremen-abfahrten/main/board.json";
+const BOARD_URL = "https://raw.githubusercontent.com/c0pir/bremen-abfahrten/main/board.json?v=2";
 const STATIC_ZIP = "https://download.gtfs.de/germany/nv_free/latest.zip"; // the gtfs.de timetable that matches realtime-free.pb
 
 export default {
@@ -236,7 +236,7 @@ function board(b, codes, wanted = null) {
 
 // ---- /board: the timetable from board.json plus the delays from the gtfs.de stream ----
 async function departures() {
-  const br = await fetch(BOARD_URL, { cf: { cacheTtl: 1800, cacheEverything: true } });
+  const br = await fetch(BOARD_URL, { cf: { cacheTtl: 300, cacheEverything: true } });
   if (!br.ok) throw new Error("board.json: HTTP " + br.status);
   const bd = await br.json(), now = Date.now() / 1000;
   const codes = [...new Set(bd.stops.flatMap(s => s.platforms))];
