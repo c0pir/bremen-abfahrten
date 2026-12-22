@@ -253,7 +253,7 @@ async function departures() {
     // the delay at this stop, else the latest one of the trip (it holds for the stops after it)
     const e = (live && live.get(code + "|" + trip)) || (trips[trip] && typeof trips[trip].d === "number" ? trips[trip] : null), d = e && typeof e.d === "number" ? e.d : null;
     const t = d !== null ? plan + d : e && e.t ? e.t : plan;
-    if (t < now - 60 || plan > now + 3 * 3600 || out[i].deps.length >= 12) continue;
+    if (t < now - 60 || out[i].deps.length >= 12) continue; // always the next 12, however far ahead
     out[i].deps.push({ line, dest: dest.replace(/^Bremen /, ""), plan, t, d, rt: !!e, x: !!(e && e.x) });
   }
   for (const s of out) s.deps.sort((a, b) => a.t - b.t);
