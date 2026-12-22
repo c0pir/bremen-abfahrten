@@ -21,12 +21,14 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     // GET /board -> next departures towards Hauptbahnhof with real-time data, for the widget
+    // GET /board?plan=1 -> the same from the timetable alone: tiny, the widget's fallback
     if (url.pathname === "/board") {
-      const key = new Request(url.origin + "/board?m=" + Math.floor(Date.now() / 30000));
+      const planOnly = url.searchParams.get("plan") === "1";
+      const key = new Request(url.origin + "/board?" + (planOnly ? "plan=1&" : "") + "m=" + Math.floor(Date.now() / 30000));
       const hit = await caches.default.match(key);
       if (hit) return hit;
       let res;
-      try { res = json(await departures(), 200, 30); } catch (e) { res = json({ error: String(e.message || e) }, 200, 0); }
+      try { res = json(await departures(planOnly), 200, 30); } catch (e) { res = json({ error: String(e.message || e) }, 200, 0); }
       if (res.headers.get("cache-control") !== "no-store") ctx.waitUntil(caches.default.put(key, res.clone()));
       return res;
     }
@@ -234,18 +236,77 @@ function board(b, codes, wanted = null) {
   return out;
 }
 
+// ---- the delays of a few wanted trips, fast ----
+// The gtfs.de stream has about 21 MB and 100,000 trips, and the free Workers plan allows about 10 ms of CPU per request.
+// So only the trip_id of each entity is read, and the rest is jumped over unless the trip is wanted.
+// codes: our stop codes. Answer: { at, trips: { id: { d, x } }, hits: Map "code|trip" -> { t, d, x } }
+function delays(b, wanted, codes) {
+  const enc = new TextEncoder(), targets = codes.map(c => ({ c, bytes: enc.encode(c) })), ids = new Map(), hash = (x, from, to) => { let h = to - from; for (let i = from; i < to; i++) h = (Math.imul(h, 31) + x[i]) | 0; return h; };
+  for (const id of wanted) { const x = enc.encode(id), h = hash(x, 0, x.length); if (!ids.has(h)) ids.set(h, []); ids.get(h).push({ id, x }); }
+  const out = { at: null, trips: {}, hits: new Map() }, n = b.length;
+  let p = 0;
+  const len = () => { let c = b[p++], v = c & 127, s = 7; while (c & 128) { c = b[p++]; v += (c & 127) * 2 ** s; s += 7; } return v; };
+  while (p < n) {
+    const tag = b[p++];
+    if (tag === 0x0a) { const l = len(), end = p + l; P = p; while (P < end) { varint(b); const g = V >>> 3, x = V & 7; if (g === 3 && x === 0) { varint(b); out.at = V; } else skip(b, x); } p = end; continue; }
+    if (tag !== 0x12) { P = p - 1; varint(b); skip(b, V & 7); p = P; continue; }
+    const size = len(), end = p + size;
+    while (p < end) {
+      const f = b[p++];
+      if (f !== 0x1a) { P = p - 1; varint(b); skip(b, V & 7); p = P; continue; } // 3 trip_update
+      const l = len(), tuEnd = p + l;
+      let q = p; // find the TripDescriptor (field 1, first in practice) and its trip_id (field 1)
+      let trip = null, cancelled = false;
+      while (p < tuEnd) {
+        if (b[p] !== 0x0a) { P = p; varint(b); skip(b, V & 7); p = P; continue; }
+        p++; const dl = len(), dEnd = p + dl;
+        while (p < dEnd) {
+          if (b[p] === 0x0a) { p++; const il = len(), i1 = p + il, c = ids.get(hash(b, p, i1)); if (c) trip = c.find(t => same(b, p, i1, t.x))?.id ?? null; p = i1; if (!trip) break; }
+          else { P = p; varint(b); if (V === 0x20) { varint(b); cancelled = V === 3; } else skip(b, V & 7); p = P; }
+        }
+        break;
+      }
+      if (trip) { P = q; trip1(b, tuEnd, trip, cancelled, targets, out); }
+      p = tuEnd;
+    }
+    p = end;
+  }
+  return out;
+}
+// one wanted trip: its last reported delay, and what it reports at our stops
+function trip1(b, tuEnd, trip, cancelled, targets, out) {
+  let tripDelay = null, last = null, lastSeq = -1, n = 0; const hits = [];
+  while (P < tuEnd) {
+    varint(b); const h = V >>> 3, y = V & 7;
+    if (h === 2 && y === 2) { varint(b); const sEnd = P + V; let code = null, skipped = false, seq = n++, arr = null, dep = null;
+      while (P < sEnd) { varint(b); const k = V >>> 3, z = V & 7;
+        if (k === 4 && z === 2) { varint(b); const s0 = P, s1 = P + V, t = targets.find(t => same(b, s0, s1, t.bytes)); if (t) code = t.c; P = s1; }
+        else if (k === 1 && z === 0) { varint(b); seq = V; }
+        else if (k === 5 && z === 0) { varint(b); skipped = V === 1; }
+        else if ((k === 2 || k === 3) && z === 2) { varint(b); const e = event(b, P + V); if (k === 2) arr = e; else dep = e; } else skip(b, z); }
+      const e = dep && (dep.d !== null || dep.t !== null) ? dep : arr || { d: null, t: null };
+      if (code) hits.push({ code, t: e.t, d: e.d, x: skipped });
+      if (e.d !== null && seq >= lastSeq) { last = e.d; lastSeq = seq; }
+      P = sEnd; }
+    else if (h === 5 && y === 0) { varint(b); tripDelay = int32(); }
+    else skip(b, y);
+  }
+  out.trips[trip] = { d: last ?? tripDelay, x: cancelled };
+  const now = Date.now() / 1000;
+  for (const h of hits) if (h.t === null || (h.t > now - 300 && h.t < now + 3 * 3600)) out.hits.set(h.code + "|" + trip, { t: h.t, d: h.d ?? tripDelay, x: cancelled || h.x });
+}
+
 // ---- /board: the timetable from board.json plus the delays from the gtfs.de stream ----
-async function departures() {
+async function departures(planOnly = false) {
   const br = await fetch(BOARD_URL, { cf: { cacheTtl: 300, cacheEverything: true } });
   if (!br.ok) throw new Error("board.json: HTTP " + br.status);
   const bd = await br.json(), now = Date.now() / 1000;
   const codes = [...new Set(bd.stops.flatMap(s => s.platforms))];
   const soon = new Set(bd.deps.filter(x => x[6] && x[2] > now - 900 && x[2] < now + 3 * 3600).map(x => x[3]));
   let live = null, trips = {}, rtAt = null;
-  try {
+  if (!planOnly) try {
     const r = await fetch(FEEDS.gtfsde, { cf: { cacheTtl: 30, cacheEverything: true } });
-    if (r.ok) { const b = board(new Uint8Array(await r.arrayBuffer()), codes, soon); rtAt = b.at; live = new Map(); trips = b.trips;
-      for (const [code, list] of Object.entries(b.stops)) for (const e of list) live.set(code + "|" + e.trip, e); }
+    if (r.ok) { const b = delays(new Uint8Array(await r.arrayBuffer()), soon, codes); rtAt = b.at; live = b.hits; trips = b.trips; }
   } catch (e) { live = null; }
   const out = bd.stops.map(s => ({ name: s.name, deps: [] }));
   for (const [i, code, plan, trip, line, dest, via] of bd.deps) {
